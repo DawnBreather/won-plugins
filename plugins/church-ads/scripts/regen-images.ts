@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Regenerate clean bilingual slide images for each ad in segments.json
- * using Gemini 2.5 Flash Image (Nano Banana).
+ * using Gemini Nano Banana 3 (gemini-nano-banana-3).
  *
  * Usage:
  *   bun run regen-images.ts --out <YYYYMMDD.church-ads dir>
@@ -29,7 +29,7 @@ interface Ad {
   regen_prompt: { en: string; ko: string };
 }
 
-const MODEL = 'gemini-3.1-flash-image-preview';
+const MODEL = 'gemini-nano-banana-3';
 
 async function readAsBase64(path: string) {
   const buf = await readFile(path);

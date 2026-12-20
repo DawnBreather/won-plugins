@@ -16,7 +16,7 @@ if (!apiKey) {
 }
 
 const ai = new GoogleGenAI({ apiKey });
-const MODEL = "gemini-3.1-flash-image-preview";
+const MODEL = "gemini-nano-banana-3";
 const DEFAULT_OUTPUT_DIR = resolve(
   dirname(new URL(import.meta.url).pathname),
   "..",

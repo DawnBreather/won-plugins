@@ -43,7 +43,7 @@ Voice memo path on macOS Tahoe 26 = `~/Library/Group Containers/group.com.apple.
 PDF -> pdftoppm -> page-N.png
 Voice memo -> OpenAI gpt-4o-transcribe -> transcript.md
 transcript + page images -> Gemini 3.5 Flash -> segments.json (per-ad chunks + bilingual fields)
-For each ad x lang: page PNG -> nano-banana (gemini-3.1-flash-image-preview) -> regen-{slug}.{en|ko}.png
+For each ad x lang: page PNG -> nano-banana (gemini-nano-banana-3) -> regen-{slug}.{en|ko}.png
 For each ad: write {NN}-{slug}.md
 ```
 
@@ -53,7 +53,7 @@ For each ad: write {NN}-{slug}.md
 |------|-------|----------|
 | Transcribe | `gpt-4o-transcribe` | OpenAI |
 | Segment + translate | `gemini-3.5-flash` | Google |
-| Regen slide image | `gemini-2.5-flash-image` (nano-banana) | Google MCP |
+| Regen slide image | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) | Google |
 
 ## Workflow
 
@@ -102,7 +102,7 @@ bun run ${CLAUDE_PLUGIN_ROOT}/scripts/regen-images.ts --out "$RAW_DIR"
 
 Produces `regen-{slug}.en.png` + `regen-{slug}.ko.png` for each ad. Each language is rendered exclusively in its own language (no mixing). Layout/style stays consistent between versions.
 
-The script uses Gemini directly via `@google/genai` (same model as nano-banana MCP: `gemini-3.1-flash-image-preview`) — bypasses the MCP server because MCP env may not propagate `GEMINI_API_KEY`. Loads creds from `~/.config/.env.d`.
+The script uses Gemini directly via `@google/genai` (same model as nano-banana MCP: `gemini-nano-banana-3`) — bypasses the MCP server because MCP env may not propagate `GEMINI_API_KEY`. Loads creds from `~/.config/.env.d`.
 
 ### 4. Verify outputs
 

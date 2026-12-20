@@ -29,7 +29,7 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 |------|-------|
 | Transcribe (m4a -> text) | `gpt-4o-transcribe` (OpenAI) |
 | Segment + translate | `gemini-3.5-flash` (Google) |
-| Slide image regen | `gemini-2.5-flash-image` (nano-banana MCP) |
+| Slide image regen | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) |
 
 ## Setup
 
