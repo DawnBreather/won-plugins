@@ -1,16 +1,14 @@
 #!/usr/bin/env bun
 /**
  * Regenerate clean bilingual slide images for each ad in segments.json
- * using Gemini Nano Banana 3 (gemini-nano-banana-3), plus one square preview
- * WITHOUT any text per ad (preview-{slug}.png, shared by both languages; it
- * becomes the event's `preview` thumbnail in Sanity).
+ * using Gemini Nano Banana 3 (gemini-nano-banana-3).
  *
- * A preview that fails (quota, model error, too small) never stops the run:
- * the flyers are still written, and the ads left without a preview file are
- * named at the end. apply-plan.ts publishes those events without one.
+ * Flyers only: two generator calls per ad (EN, KO), never a preview. The
+ * square text-free preview is rendered by regen-previews.ts, once
+ * MERGE_PLAN.md says which ads need one.
  *
  * Usage:
- *   bun run regen-images.ts --out <YYYYMMDD.church-ads dir>
+ *   bun run regen-images.ts --out <YYYYMMDD.church-ads dir> [--only <slug>]
  */
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -42,7 +40,27 @@ async function readAsBase64(path: string) {
   return { mimeType: 'image/png', data: buf.toString('base64') };
 }
 
-async function regenerate(
+export function pageFile(outDir: string, n: number): string {
+  return join(outDir, 'raw', `page-${String(n).padStart(2, '0')}.png`);
+}
+
+// `--only <slug>` renders one ad. A bare `--only` must not fall back to "every
+// ad": that is a paid run nobody asked for.
+export function onlyArg(args: string[]): string | undefined {
+  const i = args.indexOf('--only');
+  if (i < 0) return undefined;
+  const slug = args[i + 1];
+  if (!slug || slug.startsWith('--')) throw new Error('--only needs a slug');
+  return slug;
+}
+
+// One request per call: with no httpOptions.retryOptions the SDK does not
+// retry (pinned by preview.test.ts), so a run cannot exceed its call budget.
+export function generator(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({ apiKey });
+}
+
+export async function regenerate(
   ai: GoogleGenAI,
   primaryPath: string,
   refPaths: string[],
@@ -82,27 +100,34 @@ async function main() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY not set');
 
-  await regenAll(new GoogleGenAI({ apiKey }), outDir);
+  await regenAll(generator(apiKey), outDir, onlyArg(args));
 }
 
 // Split from main() so a test can pass a stub generator: no key, no paid call.
-export async function regenAll(ai: GoogleGenAI, outDir: string) {
+export async function regenAll(ai: GoogleGenAI, outDir: string, only?: string) {
   const segPath = join(outDir, 'raw', 'segments.json');
-  const { ads } = JSON.parse(readFileSync(segPath, 'utf8')) as { ads: Ad[] };
+  const { ads: all } = JSON.parse(readFileSync(segPath, 'utf8')) as { ads: Ad[] };
+  const ads = only ? all.filter((ad) => ad.slug === only) : all;
+  // Exactly one: a slug that matches nothing would be a silent no-op, and a
+  // duplicated slug would spend twice the calls `--only` was asked for.
+  if (only && ads.length !== 1) {
+    throw new Error(`--only "${only}": ${ads.length} ads have that slug, need exactly 1. Slugs: ${all.map((ad) => ad.slug).join(', ')}`);
+  }
   console.log(`Regenerating ${ads.length} images...`);
+  let calls = 0;
 
   await mkdir(outDir, { recursive: true });
 
   const langs: ('en' | 'ko')[] = ['en', 'ko'];
 
   for (const ad of ads) {
-    const pageFile = (n: number) => join(outDir, 'raw', `page-${String(n).padStart(2, '0')}.png`);
-    const primary = pageFile(ad.page_indices[0]);
-    const refs = ad.page_indices.slice(1).map(pageFile);
+    const primary = pageFile(outDir, ad.page_indices[0]);
+    const refs = ad.page_indices.slice(1).map((n) => pageFile(outDir, n));
     for (const lang of langs) {
       const out = join(outDir, `regen-${ad.slug}.${lang}.png`);
       const prompt = strictPrompt(ad.regen_prompt[lang], lang);
-      process.stdout.write(`  [${ad.index}/${ads.length}] ${ad.slug} (${lang})... `);
+      process.stdout.write(`  [${ad.index}/${all.length}] ${ad.slug} (${lang})... `);
+      calls++;
       try {
         const buf = await regenerate(ai, primary, refs, prompt);
         await writeFile(out, buf);
@@ -111,46 +136,10 @@ export async function regenAll(ai: GoogleGenAI, outDir: string) {
         console.log(`FAIL: ${(err as Error).message}`);
       }
     }
-    process.stdout.write(`  [${ad.index}/${ads.length}] ${ad.slug} (preview)... `);
-    try {
-      const buf = await regenerate(ai, primary, refs, previewPrompt(ad.regen_prompt.en), '1:1');
-      // Imported here, not at the top: a broken sharp install may cost the
-      // previews, never the flyers.
-      const { width = 0, height = 0 } = await (await import('sharp')).default(buf).metadata();
-      if (Math.min(width, height) < 800) throw new Error(`too small: ${width}x${height}, need at least 800x800`);
-      await writeFile(previewFile(outDir, ad.slug), buf);
-      console.log(`OK (${(buf.length / 1024).toFixed(0)} KB, ${width}x${height})`);
-    } catch (err) {
-      console.log(`FAIL: ${(err as Error).message}`);
-    }
   }
 
-  // Read off the disk, not off this run's failures: the file is what
-  // apply-plan.ts will look for, and one left by an earlier run still counts.
-  const noPreview = ads.filter((ad) => !existsSync(previewFile(outDir, ad.slug))).map((ad) => ad.slug);
-  console.log(
-    noPreview.length
-      ? `\nNO PREVIEW for ${noPreview.length} of ${ads.length} ad(s): ${noPreview.join(', ')} — each would be published without a thumbnail.`
-      : `\nPreview: all ${ads.length} ad(s) have one.`,
-  );
+  console.log(`\nGenerator calls attempted: ${calls} (flyers only; regen-previews.ts renders the previews).`);
   console.log('\nDone.');
-}
-
-function previewFile(outDir: string, slug: string): string {
-  return join(outDir, `preview-${slug}.png`);
-}
-
-function previewPrompt(base: string): string {
-  return `Create ONE square (1:1) picture that shows the SUBJECT of the church event described below. It is the small thumbnail of this event in a list.
-
-CRITICAL: the picture carries NO letters and NO numbers at all, in any language or script. No words, no title, no caption, no date, no time, no price, no logo, no watermark, no name badge or name tag on any person, no QR code or barcode. Anything that would normally carry writing (a sign, banner, poster, book cover, screen, T-shirt) is left blank.
-
-The slide photo and the description below are a reference for the subject, the mood and the colours ONLY. The description was written for a flyer and asks for text: ignore every request to render text, and copy no text from the photo.
-
-One clear subject in the centre, simple composition that still reads at a small size.
-
-Event description:
-${base}`;
 }
 
 function strictPrompt(base: string, lang: 'en' | 'ko'): string {

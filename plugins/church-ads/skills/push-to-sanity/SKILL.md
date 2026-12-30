@@ -1,17 +1,17 @@
 ---
 name: push-to-sanity
-description: Use when per-ad markdown files exist in `.church-ads.raw/YYYYMMDD.church-ads/` (output of /church-ads:process-ads) and the user wants to push them as event documents to the CCS Seattle Sanity CMS. Triggers on "push ads to Sanity", "publish today's announcements", "push to CMS", or `/church-ads:push-to-sanity`. Two-step: build a merge plan, user reviews/edits, then apply.
+description: Use when per-ad markdown files exist in `.church-ads.raw/YYYYMMDD.church-ads/` (output of /church-ads:process-ads) and the user wants to push them as event documents to the CCS Seattle Sanity CMS. Triggers on "push ads to Sanity", "publish today's announcements", "push to CMS", or `/church-ads:push-to-sanity`. Steps: build a merge plan, user reviews/edits, render the previews the plan needs, then apply.
 user-invocable: true
 allowed-tools: Read, Write, Edit, Bash, Glob, AskUserQuestion
 ---
 
 # Push Ads to Sanity
 
-Two-step push: build a merge plan, let the user review, then apply.
+Build a merge plan, let the user review, render the previews the plan needs, then apply. The order is fixed: flyers (`/church-ads:process-ads`) -> plan -> previews -> apply.
 
 ## When to Use
 
-After `/church-ads:process-ads` produced `{NN}-{slug}.md` files plus `regen-{slug}.{en,ko}.png` images and `preview-{slug}.png` thumbnails. Run this to push to the live CMS — Sanity webhook triggers a Cloudflare Pages rebuild.
+After `/church-ads:process-ads` produced `{NN}-{slug}.md` files plus `regen-{slug}.{en,ko}.png` images. Run this to push to the live CMS — Sanity webhook triggers a Cloudflare Pages rebuild.
 
 ## Pipeline
 
@@ -46,7 +46,17 @@ Fetches every existing Sanity event with full bilingual fields and writes `<RAW_
 
 Write the result to `<RAW_DIR>/MERGE_PLAN.md`. Per ad include a `reasoning:` block explaining the decision. The user can override anything before applying.
 
-### Step 3 — Apply
+### Step 3 — Render previews
+
+```bash
+bun run ${CLAUDE_PLUGIN_ROOT}/scripts/regen-previews.ts \
+  --out "$RAW_DIR" \
+  --studio-env "<repo>/studio/.env"
+```
+
+Run it after the user has accepted `MERGE_PLAN.md` and before Step 4. It renders `preview-{slug}.png` (one paid image call each, same model as the flyers) only for the plan entries that need one, and never a flyer; see Preview below for the rules and for what its last lines mean. Add `--only <slug>` to render one ad's preview alone.
+
+### Step 4 — Apply
 
 ```bash
 bun run ${CLAUDE_PLUGIN_ROOT}/scripts/apply-plan.ts \
@@ -62,7 +72,7 @@ For each non-skipped ad:
 5. `skip` -> nothing
 6. If any new ad has `primary: true`, clears `primary` on all other events first (hero exclusivity)
 7. Carries over the target document's existing `alsoShowIn` unless the ad supplies `also_show_in` (see Categories below) — neither write path may drop a curated chip
-8. Uploads `preview-{slug}.png` into the event's `preview` field — only when the target document has no preview yet (see Preview below)
+8. Uploads `preview-{slug}.png` (from Step 3) into the event's `preview` field — only when the target document has no preview yet (see Preview below)
 
 Before any of that it aborts if a plan entry's `category_key` or `also_show_in` names a category that does not exist.
 
@@ -119,19 +129,33 @@ To produce extras, drop additional PNGs in `<RAW_DIR>` before running apply — 
 
 `preview` is one Sanity image per event: a square picture with no text, shared by English and Korean, shown as the small thumbnail in the events list. The flyers in `images[]` are not affected by it.
 
-| Plan action | Target document | What happens to `preview` |
-|-------------|-----------------|---------------------------|
-| `new` | does not exist, or has no preview | `preview-{slug}.png` is uploaded and written |
-| `new` | already has a preview (a re-apply) | the existing one is re-sent unchanged (`createOrReplace` would otherwise drop it) |
-| `merge: <_id>` | has no preview | `preview-{slug}.png` is uploaded and set |
-| `merge: <_id>` | already has a preview | untouched: the field is not in the patch, the file is not uploaded |
-| `skip` | any | untouched |
+| Plan action | Target document | Step 3, `regen-previews.ts` | Step 4, `apply-plan.ts` |
+|-------------|-----------------|-----------------------------|-------------------------|
+| `new` | does not exist, or has no preview | renders `preview-{slug}.png` (1 call) | uploads it and writes `preview` |
+| `new` | already has a preview (a re-apply) | nothing | re-sends the existing one unchanged (`createOrReplace` would otherwise drop it) |
+| `merge: <_id>` | has no preview | renders `preview-{slug}.png` (1 call) | uploads it and sets `preview` |
+| `merge: <_id>` | already has a preview | nothing | untouched: the field is not in the patch, the file is not uploaded |
+| `skip` | any | nothing | untouched |
 
-A preview already on the document always wins, whether an editor or an earlier run put it there. To replace one, change it in Studio (or remove it there and re-apply).
+A preview already on the document always wins, whether an editor or an earlier run put it there. To replace one, change it in Studio (or remove it there, then run Steps 3 and 4 again).
 
-**A missing preview never blocks an event.** If `preview-{slug}.png` is absent, or Sanity refuses its upload, the event is written with its flyers as usual, the entry prints `preview: NONE (...)`, and the run ends with `Published WITHOUT a preview (N):` followed by one line per event (`[ad_index] slug -> _id`). When there is none it ends with `Preview: every event written by this run has one.` Report the named events to the user; the exit code stays 0.
+**Step 3 spends a paid call only where a preview is missing.** Besides the table, it renders nothing for an ad whose `preview-{slug}.png` is already in `<RAW_DIR>`, so running it again after a failure renders only the missing ones; nothing retries inside one run, neither the script nor the SDK. Whether the target has a preview is a READ of the published document (no token is sent, so this step cannot write to Sanity). If that read fails, or a `merge` target is not found, the ad is not rendered blindly: it is named as UNDECIDED. The run ends with four lines, each with a count and the slugs:
 
-`bun test scripts/preview.test.ts` plays all of these cases against a stub generator and a recording client: no key, no network, no write.
+```
+Previews: 8 plan entries looked at, 2 generator call(s) attempted.
+  rendered (2): ...
+  not needed (4): ... (skip); ... (target <_id> has one); ... (file already there)
+  FAILED (0): -
+  UNDECIDED, not rendered (2): ... (target <_id> could not be read: ...)
+```
+
+Report the FAILED and UNDECIDED ones to the user by name. Look at each rendered `preview-{slug}.png`: it must carry no text (it is one picture for both languages; the prompt forbids letters, numbers, dates, logos, name badges and QR codes, and Gemini still slips a word in now and then). To redo one, delete the file and run Step 3 again, with `--only <slug>` to be sure nothing else is rendered.
+
+**A missing preview never blocks an event.** If `preview-{slug}.png` is absent, or Sanity refuses its upload, Step 4 writes the event with its flyers as usual, the entry prints `preview: NONE (...)`, and the run ends with `Published WITHOUT a preview (N):` followed by one line per event (`[ad_index] slug -> _id`). When there is none it ends with `Preview: every event written by this run has one.` Report the named events to the user; the exit code of both steps stays 0.
+
+**One-ad paid trial, three calls in all:** `regen-images.ts --out "$RAW_DIR" --only <slug>` (flyer EN + flyer KO, two calls), then, with that ad in `MERGE_PLAN.md`, `regen-previews.ts --out "$RAW_DIR" --studio-env "<repo>/studio/.env" --only <slug>` (one call, or none if the target already has a preview or the file is there). A slug that matches nothing, or more than one entry, and a bare `--only`, are refused before any call.
+
+`bun test scripts/preview.test.ts` plays all of these cases against a counting stub generator and stub Sanity clients, and asserts the number of generator calls of each kind: no key, no network, no write.
 
 ## Bilingual fallback
 

@@ -15,9 +15,10 @@
  * an existing `alsoShowIn` is read back and re-sent unless the ad names its own.
  *
  * Preview: `preview-{slug}.png` (one square picture with no text, shared by both
- * languages) goes into the event's `preview` field, unless the target document
- * already has one: that one is kept. An event with no preview is published all
- * the same, and the run ends by naming every such event.
+ * languages, rendered by regen-previews.ts) goes into the event's `preview`
+ * field, unless the target document already has one: that one is kept. An event
+ * with no preview is published all the same, and the run ends by naming every
+ * such event.
  *
  * Usage:
  *   bun run apply-plan.ts --out <YYYYMMDD.church-ads dir> --studio-env <path to studio/.env>
@@ -27,7 +28,7 @@ import { join, resolve, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { createClient, type SanityImageAssetDocument } from '@sanity/client';
 
-function loadEnv(envPath: string): void {
+export function loadEnv(envPath: string): void {
   if (!existsSync(envPath)) return;
   const raw = readFileSync(envPath, 'utf8');
   for (const line of raw.split('\n')) {
@@ -214,7 +215,7 @@ function announcedDateFromOutDir(outDir: string): string | undefined {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : undefined;
 }
 
-interface PlanEntry {
+export interface PlanEntry {
   ad_index: number;
   slug: string;
   action: 'new' | { merge: string } | 'skip';
@@ -224,7 +225,7 @@ interface PlanEntry {
   extra_images: string[];
 }
 
-function parsePlan(md: string): PlanEntry[] {
+export function parsePlan(md: string): PlanEntry[] {
   const blocks = md.split(/```yaml\n/).slice(1);
   return blocks.map((b) => {
     const yaml = b.split('```')[0];
@@ -252,6 +253,18 @@ function parsePlan(md: string): PlanEntry[] {
         .filter(Boolean),
     };
   });
+}
+
+// The document an entry writes to, and the preview file it looks for. Shared
+// with regen-previews.ts, which must read that very document and write that
+// very file: a second copy of either rule would drift.
+export function targetIdOf(entry: PlanEntry, ad: { slug: string }): string {
+  if (entry.action === 'skip') throw new Error(`[${entry.ad_index}] ${entry.slug}: a skipped entry has no target`);
+  return entry.action === 'new' ? `event-${ad.slug}` : entry.action.merge;
+}
+
+export function previewFile(outDir: string, slug: string): string {
+  return join(outDir, `preview-${slug}.png`);
 }
 
 async function uploadImage(
@@ -396,7 +409,7 @@ export async function applyPlan(client: ReturnType<typeof createClient>, outDir:
     if (entry.publish_end_date) doc.publishEndDate = entry.publish_end_date;
     Object.assign(doc, scheduleFields(ad));
 
-    const targetId = entry.action === 'new' ? `event-${ad.slug}` : entry.action.merge;
+    const targetId = targetIdOf(entry, ad);
 
     // A preview already on the target (an editor's, or an earlier run's) always
     // wins. A merge therefore leaves the field out of its patch; `new` has to
@@ -409,7 +422,7 @@ export async function applyPlan(client: ReturnType<typeof createClient>, outDir:
       if (entry.action === 'new') doc.preview = existingPreview;
       console.log(`    preview: kept the one already on ${targetId} (${existingPreview.asset._ref})`);
     } else {
-      const previewPath = join(outDir, `preview-${ad.slug}.png`);
+      const previewPath = previewFile(outDir, ad.slug);
       // A preview is optional: neither a missing file nor a refused upload may
       // stop the event from going out with its flyers.
       const preview = await uploadImage(client, previewPath).catch((err) => {

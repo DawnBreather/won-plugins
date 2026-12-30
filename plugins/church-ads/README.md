@@ -6,8 +6,8 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 
 | Skill | Invocation | Purpose |
 |-------|-----------|---------|
-| `process-ads` | `/church-ads:process-ads` | Phases 0-3: extract PDF pages, transcribe voice, segment + translate via Gemini, write per-ad MDs |
-| `push-to-sanity` | `/church-ads:push-to-sanity` | Phase 4: build a merge plan -> `apply-plan.ts` writes each event to Sanity (flyers into `images[].{en,ko}`, thumbnail into `preview`) -> Sanity webhook rebuilds the site |
+| `process-ads` | `/church-ads:process-ads` | Phases 0-3: extract PDF pages, transcribe voice, segment + translate via Gemini, write per-ad MDs, render the flyers |
+| `push-to-sanity` | `/church-ads:push-to-sanity` | Phase 4: build a merge plan -> `regen-previews.ts` renders the previews the plan needs -> `apply-plan.ts` writes each event to Sanity (flyers into `images[].{en,ko}`, thumbnail into `preview`) -> Sanity webhook rebuilds the site |
 
 ## Pipeline
 
@@ -21,12 +21,15 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 │   └── segments.json                    [Gemini 3.5 Flash: per-ad chunks]
 ├── 01-{slug}.md ... NN-{slug}.md        [per-ad bilingual MDs]
 ├── regen-{slug}.{en,ko}.png             [regen-images.ts: clean flyer WITH text, one per language]
-└── preview-{slug}.png                   [regen-images.ts: square, NO text, one for both languages]
+├── MERGE_PLAN.md                        [push-to-sanity: new / merge / skip per ad]
+└── preview-{slug}.png                   [regen-previews.ts: square, NO text, one for both languages]
 ```
 
-In Sanity the two flyers become `images[0].{en,ko}` and the preview becomes `preview`, the small thumbnail in the events list. A preview that could not be made never holds an event back: it is published with its flyers, and both `regen-images.ts` and `apply-plan.ts` end by naming every event without one.
+The order is flyers -> merge plan -> previews -> apply. `regen-images.ts` renders flyers only (two paid calls per ad). `regen-previews.ts` runs once `MERGE_PLAN.md` exists and spends one paid call per preview, only for an ad that becomes a new event or is merged into an event that has no preview: nothing for a `skip`, for a target that already has one, or for a file already on disk, so a re-run after a failure renders only what is missing. Both take `--only <slug>` to render a single ad, and nothing retries a call.
 
-Check the preview step without a key, a paid call or a write (stub generator, recording Sanity client):
+In Sanity the two flyers become `images[0].{en,ko}` and the preview becomes `preview`, the small thumbnail in the events list. A preview that could not be made never holds an event back: it is published with its flyers, and both `regen-previews.ts` and `apply-plan.ts` end by naming every event without one.
+
+Check all of this without a key, a paid call or a write (counting stub generator, stub Sanity clients):
 
 ```bash
 bun test scripts/preview.test.ts

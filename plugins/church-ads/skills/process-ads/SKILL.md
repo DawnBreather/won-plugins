@@ -36,7 +36,8 @@ Voice memo path on macOS Tahoe 26 = `~/Library/Group Containers/group.com.apple.
 - `raw/segments.json` — Gemini segmentation result
 - `01-{slug}.md`, `02-{slug}.md`, ... — per-ad MD files
 - `regen-{slug}.en.png` / `regen-{slug}.ko.png` — nano-banana regenerated clean slide images, separate per language
-- `preview-{slug}.png` — one square picture per ad with NO text, shared by both languages; becomes the event's `preview` (the small thumbnail in the events list)
+
+Not made here: `preview-{slug}.png`, the square text-free thumbnail. It is rendered in `/church-ads:push-to-sanity` (its step 3), once the merge plan says which ads need one.
 
 ## Pipeline
 
@@ -45,7 +46,6 @@ PDF -> pdftoppm -> page-N.png
 Voice memo -> OpenAI gpt-4o-transcribe -> transcript.md
 transcript + page images -> Gemini 3.5 Flash -> segments.json (per-ad chunks + bilingual fields)
 For each ad x lang: page PNG -> nano-banana (gemini-nano-banana-3) -> regen-{slug}.{en|ko}.png
-For each ad: page PNG -> same model, 1:1, no text -> preview-{slug}.png
 For each ad: write {NN}-{slug}.md
 ```
 
@@ -55,7 +55,7 @@ For each ad: write {NN}-{slug}.md
 |------|-------|----------|
 | Transcribe | `gpt-4o-transcribe` | OpenAI |
 | Segment + translate | `gemini-3.5-flash` | Google |
-| Regen slide image + preview | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) | Google |
+| Regen slide image | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) | Google |
 
 ## Workflow
 
@@ -96,7 +96,7 @@ The script:
 - Writes `transcript.md`, `segments.json`, per-ad MD files
 - Returns list of regen prompts (one per ad) for Phase 2
 
-### 3. Regenerate slide images (EN + KO per ad) and the preview
+### 3. Regenerate slide images (EN + KO per ad)
 
 ```bash
 bun run ${CLAUDE_PLUGIN_ROOT}/scripts/regen-images.ts --out "$RAW_DIR"
@@ -104,7 +104,13 @@ bun run ${CLAUDE_PLUGIN_ROOT}/scripts/regen-images.ts --out "$RAW_DIR"
 
 Produces `regen-{slug}.en.png` + `regen-{slug}.ko.png` for each ad. Each language is rendered exclusively in its own language (no mixing). Layout/style stays consistent between versions.
 
-It also produces `preview-{slug}.png` for each ad: one square picture (1:1, at least 800x800) of the event's subject with no letters or numbers at all, built from the ad's English `regen_prompt` and the same slide photo. That is three image calls per ad instead of two. A preview that fails (quota, model error, smaller than 800x800) prints `FAIL: ...` on its own line and does not stop the run or touch the flyers; the run ends with either `NO PREVIEW for N of M ad(s): <slugs>` or `Preview: all M ad(s) have one.` An ad without a preview file is still published, without a thumbnail.
+This run makes exactly two paid image calls per ad (EN, KO) and never a preview; nothing retries, neither the script nor the SDK. Its last lines say `Generator calls attempted: N`.
+
+To render ONE ad only (a paid trial, or a redo of one flyer), add `--only <slug>`: two calls, for that ad alone. A slug that matches no ad, or more than one, is refused before any call.
+
+```bash
+bun run ${CLAUDE_PLUGIN_ROOT}/scripts/regen-images.ts --out "$RAW_DIR" --only <slug>
+```
 
 The script uses Gemini directly via `@google/genai` (same model as nano-banana MCP: `gemini-nano-banana-3`) — bypasses the MCP server because MCP env may not propagate `GEMINI_API_KEY`. Loads creds from `~/.config/.env.d`.
 
@@ -112,7 +118,6 @@ The script uses Gemini directly via `@google/genai` (same model as nano-banana M
 
 ```bash
 ls -la "$RAW_DIR"/*.md "$RAW_DIR"/regen-*.en.png "$RAW_DIR"/regen-*.ko.png
-ls -la "$RAW_DIR"/preview-*.png   # one per ad; look at each: it must carry no text
 ```
 
 Each ad MD embeds both EN + KO regen images:
@@ -133,7 +138,7 @@ KO: ![{Title}](regen-{slug}.ko.png)
 
 ### 5. Report to user
 
-Summarize: N ads found, M slides extracted, voice memo duration, regen image count, and BY NAME every ad that has no preview (the `NO PREVIEW` line of step 3). Ask if they want to push to Sanity (-> trigger `/church-ads:push-to-sanity`).
+Summarize: N ads found, M slides extracted, voice memo duration, regen image count. Ask if they want to push to Sanity (-> trigger `/church-ads:push-to-sanity`).
 
 ## Categories (Sanity refs)
 
@@ -170,7 +175,6 @@ Both the per-ad MD and `MERGE_CONTEXT.md` print `Also shows in`, always, even wh
 - **Regen prompts** must instruct: "preserve all factual info — dates, times, locations, fees, URLs". Hallucinated details corrupt output. Each language gets its own prompt (en/ko).
 - **Language purity in images**: stronger-prompt wrapper is applied by `regen-images.ts` (CRITICAL: no English in KO slides; no Korean in EN slides). Without this, Gemini tends to mix languages.
 - **NO QR CODES in regenerated images** (policy, enforced by `regen-images.ts` `strictPrompt` wrapper): Gemini-regenerated QR codes LOOK correct but are QR-shaped noise, not a valid matrix — confirmed with `zbarimg`, which reads the real source QRs fine and finds nothing in any regenerated one. A broken QR is worse than none. The wrapper instructs Gemini to OMIT all QR codes and leave clean background. The real sign-up URL belongs in the event's `links[]` instead, which the frontend `EventDialog.svelte` renders as clickable buttons (web visitors click, they never scan an on-screen image). If a per-ad `regen_prompt` in `segments.json` still says "include a QR code" (the segment step often does), STRIP that clause from the prompt before regen so it doesn't fight the wrapper.
-- **The preview has NO text, by design**: it is one picture for both languages, so any letter in it is wrong for half the readers. `regen-images.ts` `previewPrompt` forbids letters, numbers, dates, logos, name badges and QR codes; Gemini still slips a word in now and then, so look at each `preview-{slug}.png`. To redo one, delete the file FIRST and then re-run `regen-images.ts`: a failed attempt leaves an earlier file in place, and that file counts as present. The re-run re-renders EVERY image of the run (paid); there is no per-ad switch.
 - **Decode every QR BEFORE segmenting — with `decode-qr.sh`, never jsQR.** Run this first and keep the output next to you while reviewing `segments.json`:
   ```bash
   export PATH="/opt/homebrew/bin:$PATH"   # zbarimg lives here
