@@ -7,7 +7,7 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 | Skill | Invocation | Purpose |
 |-------|-----------|---------|
 | `process-ads` | `/church-ads:process-ads` | Phases 0-3: extract PDF pages, transcribe voice, segment + translate via Gemini, write per-ad MDs |
-| `push-to-sanity` | `/church-ads:push-to-sanity` | Phase 4: parse MDs -> generate `studio/add-MMDD-events.mjs` -> run -> trigger Cloudflare rebuild |
+| `push-to-sanity` | `/church-ads:push-to-sanity` | Phase 4: build a merge plan -> `apply-plan.ts` writes each event to Sanity (flyers into `images[].{en,ko}`, thumbnail into `preview`) -> Sanity webhook rebuilds the site |
 
 ## Pipeline
 
@@ -20,7 +20,16 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 │   ├── transcript.md                    [OpenAI gpt-4o-transcribe]
 │   └── segments.json                    [Gemini 3.5 Flash: per-ad chunks]
 ├── 01-{slug}.md ... NN-{slug}.md        [per-ad bilingual MDs]
-└── regen-{slug}.png                     [nano-banana edit_image, in-session]
+├── regen-{slug}.{en,ko}.png             [regen-images.ts: clean flyer WITH text, one per language]
+└── preview-{slug}.png                   [regen-images.ts: square, NO text, one for both languages]
+```
+
+In Sanity the two flyers become `images[0].{en,ko}` and the preview becomes `preview`, the small thumbnail in the events list. A preview that could not be made never holds an event back: it is published with its flyers, and both `regen-images.ts` and `apply-plan.ts` end by naming every event without one.
+
+Check the preview step without a key, a paid call or a write (stub generator, recording Sanity client):
+
+```bash
+bun test scripts/preview.test.ts
 ```
 
 ## Models
@@ -29,7 +38,7 @@ Process CCS Seattle Sunday church announcements: PDF photos + Apple Voice Memo r
 |------|-------|
 | Transcribe (m4a -> text) | `gpt-4o-transcribe` (OpenAI) |
 | Segment + translate | `gemini-3.5-flash` (Google) |
-| Slide image regen | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) |
+| Slide image regen + preview | `gemini-nano-banana-3` (Nano Banana 3, Paid Tier) |
 
 ## Setup
 

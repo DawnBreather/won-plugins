@@ -14,6 +14,11 @@
  * filter chips list the event. Both write paths destroy the whole document, so
  * an existing `alsoShowIn` is read back and re-sent unless the ad names its own.
  *
+ * Preview: `preview-{slug}.png` (one square picture with no text, shared by both
+ * languages) goes into the event's `preview` field, unless the target document
+ * already has one: that one is kept. An event with no preview is published all
+ * the same, and the run ends by naming every such event.
+ *
  * Usage:
  *   bun run apply-plan.ts --out <YYYYMMDD.church-ads dir> --studio-env <path to studio/.env>
  */
@@ -269,7 +274,6 @@ async function main() {
   const outIdx = args.indexOf('--out');
   if (outIdx < 0) throw new Error('Missing --out');
   const outDir = resolve(args[outIdx + 1]);
-  const runAnnouncedDate = announcedDateFromOutDir(outDir);
 
   const seIdx = args.indexOf('--studio-env');
   if (seIdx >= 0) loadEnv(resolve(args[seIdx + 1]));
@@ -285,6 +289,14 @@ async function main() {
     token,
     useCdn: false,
   });
+
+  await applyPlan(client, outDir);
+}
+
+// Split from main() so a test can pass a recording client: no network, no writes.
+export async function applyPlan(client: ReturnType<typeof createClient>, outDir: string) {
+  const runAnnouncedDate = announcedDateFromOutDir(outDir);
+  const noPreview: string[] = [];
 
   const planPath = join(outDir, 'MERGE_PLAN.md');
   if (!existsSync(planPath)) throw new Error(`MERGE_PLAN.md not found at ${planPath}`);
@@ -386,6 +398,32 @@ async function main() {
 
     const targetId = entry.action === 'new' ? `event-${ad.slug}` : entry.action.merge;
 
+    // A preview already on the target (an editor's, or an earlier run's) always
+    // wins. A merge therefore leaves the field out of its patch; `new` has to
+    // re-send it, because createOrReplace replaces the whole document.
+    const existingPreview = await client.fetch<{ asset?: { _ref?: string } } | null>(
+      `*[_id == $id][0].preview`,
+      { id: targetId },
+    );
+    if (existingPreview?.asset?._ref) {
+      if (entry.action === 'new') doc.preview = existingPreview;
+      console.log(`    preview: kept the one already on ${targetId} (${existingPreview.asset._ref})`);
+    } else {
+      const previewPath = join(outDir, `preview-${ad.slug}.png`);
+      // A preview is optional: neither a missing file nor a refused upload may
+      // stop the event from going out with its flyers.
+      const preview = await uploadImage(client, previewPath).catch((err) => {
+        console.log(`    preview: upload FAILED: ${(err as Error).message}`);
+        return null;
+      });
+      if (preview) {
+        doc.preview = preview;
+      } else {
+        noPreview.push(`[${entry.ad_index}] ${ad.slug} -> ${targetId}`);
+        console.log(`    preview: NONE (${existsSync(previewPath) ? 'upload failed' : `no ${basename(previewPath)}`}), publishing without it`);
+      }
+    }
+
     // Extras are a UNION of what is already on the target and what the ad names.
     // Not "the ad wins": a slide that mentions one audience is not an instruction
     // to delete the others, and both write paths here replace the whole field
@@ -431,10 +469,17 @@ async function main() {
     }
   }
 
+  console.log(
+    noPreview.length
+      ? `\nPublished WITHOUT a preview (${noPreview.length}):\n  ${noPreview.join('\n  ')}`
+      : '\nPreview: every event written by this run has one.',
+  );
   console.log('\nDone.');
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
