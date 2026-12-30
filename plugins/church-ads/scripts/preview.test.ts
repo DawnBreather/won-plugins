@@ -66,10 +66,10 @@ function fixture(cases: [slug: string, action: string][]): string {
 
 /**
  * The stub generator. It counts every call by ad and by kind (16:9 = flyer,
- * 1:1 = preview), so a test asserts the NUMBER of calls, and fails for the
- * slugs in `failFor`.
+ * 1:1 = preview), so a test asserts the NUMBER of calls. It fails for the slugs
+ * in `failFor` and answers 512x512 for those in `smallFor`.
  */
-function countingGenerator(opts: { failFor?: string[]; colour?: string } = {}) {
+function countingGenerator(opts: { failFor?: string[]; smallFor?: string[]; colour?: string } = {}) {
   const calls: Record<string, { flyer: number; preview: number }> = {};
   const prompts: { kind: 'flyer' | 'preview'; prompt: string }[] = [];
   const of = (slug: string) => (calls[slug] ??= { flyer: 0, preview: 0 });
@@ -82,7 +82,8 @@ function countingGenerator(opts: { failFor?: string[]; colour?: string } = {}) {
         of(slug)[kind]++;
         prompts.push({ kind, prompt });
         if (opts.failFor?.includes(slug)) throw new Error('429 RESOURCE_EXHAUSTED: quota exceeded');
-        const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: opts.colour ?? '#888' } })
+        const side = opts.smallFor?.includes(slug) ? 512 : 1024;
+        const png = await sharp({ create: { width: side, height: side, channels: 3, background: opts.colour ?? '#888' } })
           .png()
           .toBuffer();
         return { candidates: [{ content: { parts: [{ inlineData: { data: png.toString('base64') } }] } }] };
@@ -180,6 +181,7 @@ test('preview step: one call where a preview is needed, none anywhere else', asy
     ['f-read-fails', 'merge: existing-f'],
     ['g-file-on-disk', 'new'],
     ['h-merge-target-missing', 'merge: gone-h'],
+    ['i-new-too-small', 'new'],
   ];
   const slugs = cases.map(([slug]) => slug);
   const dir = fixture(cases);
@@ -190,10 +192,10 @@ test('preview step: one call where a preview is needed, none anywhere else', asy
     'event-e-new-doc-has-preview': { hasPreview: true },
     'existing-f': new Error('connect ECONNREFUSED'),
   });
-  const gen = countingGenerator();
+  const gen = countingGenerator({ smallFor: ['i-new-too-small'] });
 
   const out = await printed(() => regenPreviews(gen.ai, sanity.client, dir));
-  gen.show('preview step, 8 plan entries', slugs);
+  gen.show('preview step, 9 plan entries', slugs);
 
   expect(gen.of('a-new')).toEqual({ flyer: 0, preview: 1 });
   expect(gen.of('b-skip')).toEqual({ flyer: 0, preview: 0 });
@@ -203,7 +205,8 @@ test('preview step: one call where a preview is needed, none anywhere else', asy
   expect(gen.of('f-read-fails')).toEqual({ flyer: 0, preview: 0 });
   expect(gen.of('g-file-on-disk')).toEqual({ flyer: 0, preview: 0 });
   expect(gen.of('h-merge-target-missing')).toEqual({ flyer: 0, preview: 0 });
-  expect(gen.total('preview')).toBe(2);
+  expect(gen.of('i-new-too-small')).toEqual({ flyer: 0, preview: 1 });
+  expect(gen.total('preview')).toBe(3);
   expect(gen.total('flyer')).toBe(0);
 
   // A skip and a file on disk are decided without asking Sanity.
@@ -214,24 +217,25 @@ test('preview step: one call where a preview is needed, none anywhere else', asy
     'event-e-new-doc-has-preview',
     'existing-f',
     'gone-h',
+    'event-i-new-too-small',
   ]);
   expect(existsSync(join(dir, 'preview-a-new.png'))).toBe(true);
   expect(existsSync(join(dir, 'preview-d-merge-doc-has-none.png'))).toBe(true);
-  for (const slug of ['b-skip', 'c-merge-doc-has-preview', 'e-new-doc-has-preview', 'f-read-fails', 'h-merge-target-missing']) {
+  for (const slug of ['b-skip', 'c-merge-doc-has-preview', 'e-new-doc-has-preview', 'f-read-fails', 'h-merge-target-missing', 'i-new-too-small']) {
     expect(existsSync(join(dir, `preview-${slug}.png`))).toBe(false);
   }
   expect(readFileSync(join(dir, 'preview-g-file-on-disk.png'), 'utf8')).toBe('left by an earlier run');
-  expect(gen.prompts.length).toBe(2);
+  expect(gen.prompts.length).toBe(3);
   expect(gen.prompts[0].prompt).toContain('NO letters and NO numbers at all');
   expect(gen.prompts[0].prompt).toContain('Flyer for <<a-new>>, titled "Summer", July 12 at 1 PM.');
 
-  expect(out).toContain('Previews: 8 plan entries looked at, 2 generator call(s) attempted.');
+  expect(out).toContain('Previews: 9 plan entries looked at, 3 generator call(s) attempted.');
   expect(out).toContain('  rendered (2): a-new; d-merge-doc-has-none');
   expect(out).toContain(
     '  not needed (4): b-skip (skip); c-merge-doc-has-preview (target existing-c has one); ' +
       'e-new-doc-has-preview (target event-e-new-doc-has-preview has one); g-file-on-disk (file already there)',
   );
-  expect(out).toContain('  FAILED (0): -');
+  expect(out).toContain('  FAILED (1): i-new-too-small (too small: 512x512, need at least 800x800)');
   expect(out).toContain(
     '  UNDECIDED, not rendered (2): f-read-fails (target existing-f could not be read: connect ECONNREFUSED); ' +
       'h-merge-target-missing (merge target gone-h not found by the read)',
@@ -360,7 +364,8 @@ test('command line: --only reaches both scripts, and a bare --only is refused', 
     expect(flag.exitCode).toBe(1);
     expect(flag.text).toContain('--only needs a slug');
   }
-});
+  // Six short processes: on a loaded machine they outlast bun's default 5 s.
+}, 60_000);
 
 test('generator: one HTTP request per call, also on 429, 503 and a network error', async () => {
   const dir = fixture([['picnic', 'new']]);
